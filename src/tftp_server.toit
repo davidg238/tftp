@@ -165,6 +165,8 @@ class ServerExchange extends Exchange:
   storage-reader_/io.CloseableReader? := null
   /** Set when $next-frame should send the OACK once and only once. */
   pending-oack_/PacketOACK? := null
+  /** Total payload bytes moved this transfer; reported in on-transfer-complete. */
+  bytes-moved_/int := 0
 
   /**
   Builds an exchange for the request in $initial_ received from $source_.
@@ -186,14 +188,27 @@ class ServerExchange extends Exchange:
     peer-tid_ = UdpPeer source
     dest_ = UdpPeer source
 
+  /** Returns the $Request describing this transfer for the $Storage backend. */
+  request_ -> Request:
+    return Request --peer=(UdpPeer source_) --raw-path=filename_
+
   /** Drives the request to completion. Maps storage exceptions to TFTP errors. */
   run -> none:
+    ok := false
+    op := initial_ is PacketWRQ ? WRQ : RRQ
     err := catch --trace=false:
-      if not validate-request_: return
-      if initial_ is PacketWRQ:
-        run-wrq_ (initial_ as PacketWRQ)
-      else:
-        run-rrq_ (initial_ as PacketRRQ)
+      if validate-request_:
+        if initial_ is PacketWRQ:
+          run-wrq_ (initial_ as PacketWRQ)
+        else:
+          run-rrq_ (initial_ as PacketRRQ)
+        ok = true
+    storage_.on-transfer-complete
+        --op=op
+        --resource=filename_
+        --peer=(UdpPeer source_)
+        --bytes=bytes-moved_
+        --ok=ok
     if err != null:
       if peer-gone_:
         logger_.warn "transfer abandoned: peer gone"
@@ -221,7 +236,7 @@ class ServerExchange extends Exchange:
     tsize-hint/int? := null
     if wrq.options.contains OPT-TSIZE:
       tsize-hint = int.parse wrq.options[OPT-TSIZE] --if-error=(: null)
-    storage-writer_ = storage_.writer-for filename_ --tsize-hint=tsize-hint
+    storage-writer_ = storage_.writer-for filename_ --req=request_ --tsize-hint=tsize-hint
     pending-oack_ = build-oack_ wrq.options --is-write
     blksize_ = negotiated-blksize_ pending-oack_
     // First outbound is OACK (if options accepted) or ACK 0 (RFC 1350);
@@ -241,7 +256,7 @@ class ServerExchange extends Exchange:
         storage-writer_ = null
 
   run-rrq_ rrq/PacketRRQ -> none:
-    storage-reader_ = storage_.reader-for filename_
+    storage-reader_ = storage_.reader-for filename_ --req=request_
     pending-oack_ = build-oack_ rrq.options --no-is-write
     blksize_ = negotiated-blksize_ pending-oack_
     opcode_ = RRQ
@@ -284,7 +299,7 @@ class ServerExchange extends Exchange:
         if is-write:
           accepted[OPT-TSIZE] = value
         else:
-          size := storage_.size filename_
+          size := storage_.size filename_ --req=request_
           if size != null:
             accepted[OPT-TSIZE] = "$size"
       else if name == OPT-TIMEOUT:
@@ -345,6 +360,7 @@ class ServerExchange extends Exchange:
   next-data-frame_ -> ByteArray:
     chunk := bytes-to-send_ blksize_
     if chunk.size < blksize_: drained_ = true
+    bytes-moved_ += chunk.size
     cached_ = (PacketDATA block-num_ chunk).serialize
     return cached_
 
@@ -397,6 +413,7 @@ class ServerExchange extends Exchange:
     expected := block-num_ + 1
     if data.block-num == expected:
       storage-writer_.write data.data
+      bytes-moved_ += data.data.size
       block-num_ = expected
       if data.data.size < blksize_: drained_ = true
       tries_ = 0
