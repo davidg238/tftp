@@ -9,6 +9,7 @@ import net
 import net.modules.dns show dns-lookup
 import net.udp
 
+import .channel
 import .exchange
 import .packets
 
@@ -280,7 +281,7 @@ class ClientExchange extends Exchange:
   client_/TFTPClient
 
   constructor .client_/TFTPClient:
-    super client_.socket_ client_.logger_
+    super (UdpChannel client_.socket_) client_.logger_
 
   /** Drives a write (WRQ) exchange to completion. */
   start-with-wrq -> none:
@@ -289,7 +290,7 @@ class ClientExchange extends Exchange:
     tries_ = 0
     drained_ = false
     blksize_ = DEFAULT-BLKSIZE
-    dest_ = client_.server-address_
+    dest_ = UdpPeer client_.server-address_
     requested-options_ = client_.build-options_ --is-write
     drive_
 
@@ -300,12 +301,12 @@ class ClientExchange extends Exchange:
     tries_ = 0
     drained_ = false
     blksize_ = DEFAULT-BLKSIZE
-    dest_ = client_.server-address_
+    dest_ = UdpPeer client_.server-address_
     requested-options_ = client_.build-options_ --no-is-write
     drive_
 
-  is-acceptable-source_ source/net.SocketAddress -> bool:
-    return source.ip == client_.host-ip_
+  is-acceptable-source_ source/Peer -> bool:
+    return source is UdpPeer and (source as UdpPeer).ip == client_.host-ip_
 
   on-tsize_ value/int -> none:
     client_.last-tsize_ = value

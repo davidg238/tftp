@@ -7,6 +7,7 @@ import monitor
 import net
 import net.udp
 
+import .channel
 import .exchange
 import .packets
 import .storage
@@ -140,7 +141,7 @@ class TFTPServer:
       try:
         ephemeral := network_.udp-open
         try:
-          exchange := ServerExchange packet msg.address storage_ ephemeral logger_
+          exchange := ServerExchange packet (UdpPeer msg.address) storage_ (UdpChannel ephemeral) logger_
           exchange.run
         finally:
           ephemeral.close
@@ -148,7 +149,7 @@ class TFTPServer:
         capacity_.release
 
 /**
-Per-transfer state machine running on a server-side ephemeral UDP socket.
+Per-transfer state machine running on a server-side ephemeral channel.
 
 Inherits the shared loop, retry, and TID-enforcement logic from $Exchange.
   Direction-specific frame building and packet handling live here.
@@ -156,7 +157,7 @@ Inherits the shared loop, retry, and TID-enforcement logic from $Exchange.
 class ServerExchange extends Exchange:
   storage_/Storage
   initial_/Packet                     // PacketRRQ or PacketWRQ
-  source_/net.SocketAddress
+  source_/Peer
   filename_/string
   mode_/string
 
@@ -164,14 +165,18 @@ class ServerExchange extends Exchange:
   storage-reader_/io.CloseableReader? := null
   /** Set when $next-frame should send the OACK once and only once. */
   pending-oack_/PacketOACK? := null
+  /** Total payload bytes moved this transfer; reported in on-transfer-complete. */
+  bytes-moved_/int := 0
+  /** Set when a storage error was handled internally; forces on-transfer-complete ok=false. */
+  errored_/bool := false
 
   /**
   Builds an exchange for the request in $initial_ received from $source_.
 
-  Caller (the dispatcher) opens $socket as the per-transfer ephemeral
-    socket. $storage_ is the shared backend.
+  Caller (the dispatcher) provides $channel as the per-transfer ephemeral
+    channel. $storage_ is the shared backend.
   */
-  constructor initial/Packet source/net.SocketAddress storage/Storage socket/udp.Socket logger/log.Logger:
+  constructor initial/Packet source/Peer storage/Storage channel/PacketChannel logger/log.Logger:
     initial_ = initial
     source_ = source
     storage_ = storage
@@ -181,18 +186,32 @@ class ServerExchange extends Exchange:
     else:
       filename_ = (initial as PacketWRQ).filename
       mode_ = (initial as PacketWRQ).mode
-    super socket logger
+    super channel logger
     peer-tid_ = source
     dest_ = source
 
+  /** Returns the $Request describing this transfer for the $Storage backend. */
+  request_ -> Request:
+    return Request --peer=source_ --raw-path=filename_
+
   /** Drives the request to completion. Maps storage exceptions to TFTP errors. */
   run -> none:
+    ok := false
+    op := initial_ is PacketWRQ ? WRQ : RRQ
     err := catch --trace=false:
-      if not validate-request_: return
-      if initial_ is PacketWRQ:
-        run-wrq_ (initial_ as PacketWRQ)
-      else:
-        run-rrq_ (initial_ as PacketRRQ)
+      if validate-request_:
+        if initial_ is PacketWRQ:
+          run-wrq_ (initial_ as PacketWRQ)
+        else:
+          run-rrq_ (initial_ as PacketRRQ)
+        ok = true
+    if errored_: ok = false
+    storage_.on-transfer-complete
+        --op=op
+        --resource=filename_
+        --peer=source_
+        --bytes=bytes-moved_
+        --ok=ok
     if err != null:
       if peer-gone_:
         logger_.warn "transfer abandoned: peer gone"
@@ -220,7 +239,7 @@ class ServerExchange extends Exchange:
     tsize-hint/int? := null
     if wrq.options.contains OPT-TSIZE:
       tsize-hint = int.parse wrq.options[OPT-TSIZE] --if-error=(: null)
-    storage-writer_ = storage_.writer-for filename_ --tsize-hint=tsize-hint
+    storage-writer_ = storage_.writer-for filename_ --req=request_ --tsize-hint=tsize-hint
     pending-oack_ = build-oack_ wrq.options --is-write
     blksize_ = negotiated-blksize_ pending-oack_
     // First outbound is OACK (if options accepted) or ACK 0 (RFC 1350);
@@ -240,7 +259,7 @@ class ServerExchange extends Exchange:
         storage-writer_ = null
 
   run-rrq_ rrq/PacketRRQ -> none:
-    storage-reader_ = storage_.reader-for filename_
+    storage-reader_ = storage_.reader-for filename_ --req=request_
     pending-oack_ = build-oack_ rrq.options --no-is-write
     blksize_ = negotiated-blksize_ pending-oack_
     opcode_ = RRQ
@@ -283,7 +302,7 @@ class ServerExchange extends Exchange:
         if is-write:
           accepted[OPT-TSIZE] = value
         else:
-          size := storage_.size filename_
+          size := storage_.size filename_ --req=request_
           if size != null:
             accepted[OPT-TSIZE] = "$size"
       else if name == OPT-TIMEOUT:
@@ -302,9 +321,10 @@ class ServerExchange extends Exchange:
 
   /**
   Maps a thrown sentinel string from the $Storage backend (or other
-    failure) to a TFTP error sent on the ephemeral socket.
+    failure) to a TFTP error sent on the ephemeral channel.
   */
   handle-storage-error_ err -> none:
+    errored_ = true
     if err == STORAGE-FILE-NOT-FOUND:
       send-error_ 1 "File not found"
     else if err == STORAGE-ACCESS-DENIED:
@@ -320,7 +340,7 @@ class ServerExchange extends Exchange:
   send-error_ code/int msg/string -> none:
     catch:
       err := PacketERROR code msg
-      socket_.send (udp.Datagram err.serialize peer-tid_)
+      channel_.send err.serialize --to=peer-tid_
 
   next-frame -> ByteArray:
     if tries_ > 0: return cached_
@@ -344,6 +364,7 @@ class ServerExchange extends Exchange:
   next-data-frame_ -> ByteArray:
     chunk := bytes-to-send_ blksize_
     if chunk.size < blksize_: drained_ = true
+    bytes-moved_ += chunk.size
     cached_ = (PacketDATA block-num_ chunk).serialize
     return cached_
 
@@ -396,6 +417,7 @@ class ServerExchange extends Exchange:
     expected := block-num_ + 1
     if data.block-num == expected:
       storage-writer_.write data.data
+      bytes-moved_ += data.data.size
       block-num_ = expected
       if data.data.size < blksize_: drained_ = true
       tries_ = 0
