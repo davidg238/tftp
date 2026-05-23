@@ -1,3 +1,23 @@
+## 2.4.0 - 2026-05-23
+Transport-neutral engine, request context, and transfer-complete event.
+
+- New `channel` transport seam: `PacketChannel`/`Peer` interfaces plus
+  `Datagram`, with `UdpChannel`/`UdpPeer` as the UDP implementation. The
+  shared `Exchange` engine now drives any `PacketChannel`; its retry, TID
+  enforcement, and option negotiation are unchanged.
+- `Storage` gains an optional `Request` context (issuing `Peer` + the raw,
+  un-stripped resource path) on `exists`/`size`/`reader-for`/`writer-for`,
+  and a defaulted no-op `on-transfer-complete --op --resource --peer
+  --bytes --ok` hook that fires exactly once per transfer (`ok=false` on
+  reject, storage error, abort, or final-block commit failure).
+- `ServerExchange` is fully transport-neutral: its source is a `Peer`, so a
+  non-UDP transport can construct and drive it without modifying this
+  package. UDP wrapping stays at the `TFTPServer` listener boundary.
+- `TFTPClient` public API and on-the-wire behavior are unchanged; verified
+  against a reference TFTP client and an ESP32 device over real UDP.
+- Fix: a per-transfer task no longer throws during `TFTPServer.stop` when
+  releasing its concurrency slot (captured semaphore, not the nulled field).
+
 ## 2.3.0 - 2026-05-09
 Add TFTPServer.
 

@@ -132,7 +132,11 @@ class TFTPServer:
       reply := PacketERROR 4 "Illegal TFTP operation"
       listen-socket_.send (udp.Datagram reply.serialize msg.address)
       return
-    if not capacity_.try-acquire:
+    // Capture the semaphore locally: $stop nulls capacity_ in $start's finally,
+    // and an in-flight transfer task must still release the slot it acquired
+    // without dereferencing a now-null field.
+    cap := capacity_
+    if not cap.try-acquire:
       reply := PacketERROR 0 "Server busy"
       listen-socket_.send (udp.Datagram reply.serialize msg.address)
       logger_.warn "rejected: max-concurrent reached" --tags={"peer": msg.address}
@@ -146,7 +150,7 @@ class TFTPServer:
         finally:
           ephemeral.close
       finally:
-        capacity_.release
+        cap.release
 
 /**
 Per-transfer state machine running on a server-side ephemeral channel.
