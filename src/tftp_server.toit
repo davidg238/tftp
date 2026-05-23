@@ -141,7 +141,7 @@ class TFTPServer:
       try:
         ephemeral := network_.udp-open
         try:
-          exchange := ServerExchange packet msg.address storage_ (UdpChannel ephemeral) logger_
+          exchange := ServerExchange packet (UdpPeer msg.address) storage_ (UdpChannel ephemeral) logger_
           exchange.run
         finally:
           ephemeral.close
@@ -157,7 +157,7 @@ Inherits the shared loop, retry, and TID-enforcement logic from $Exchange.
 class ServerExchange extends Exchange:
   storage_/Storage
   initial_/Packet                     // PacketRRQ or PacketWRQ
-  source_/net.SocketAddress  // UDP-only: the server listens on UDP.
+  source_/Peer
   filename_/string
   mode_/string
 
@@ -174,7 +174,7 @@ class ServerExchange extends Exchange:
   Caller (the dispatcher) provides $channel as the per-transfer ephemeral
     channel. $storage_ is the shared backend.
   */
-  constructor initial/Packet source/net.SocketAddress storage/Storage channel/PacketChannel logger/log.Logger:
+  constructor initial/Packet source/Peer storage/Storage channel/PacketChannel logger/log.Logger:
     initial_ = initial
     source_ = source
     storage_ = storage
@@ -185,12 +185,12 @@ class ServerExchange extends Exchange:
       filename_ = (initial as PacketWRQ).filename
       mode_ = (initial as PacketWRQ).mode
     super channel logger
-    peer-tid_ = UdpPeer source
-    dest_ = UdpPeer source
+    peer-tid_ = source
+    dest_ = source
 
   /** Returns the $Request describing this transfer for the $Storage backend. */
   request_ -> Request:
-    return Request --peer=(UdpPeer source_) --raw-path=filename_
+    return Request --peer=source_ --raw-path=filename_
 
   /** Drives the request to completion. Maps storage exceptions to TFTP errors. */
   run -> none:
@@ -206,7 +206,7 @@ class ServerExchange extends Exchange:
     storage_.on-transfer-complete
         --op=op
         --resource=filename_
-        --peer=(UdpPeer source_)
+        --peer=source_
         --bytes=bytes-moved_
         --ok=ok
     if err != null:

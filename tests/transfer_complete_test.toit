@@ -127,7 +127,7 @@ test-abort-ok-false:
   initial := PacketRRQ "x.txt" "octet" --options={:}
   source := net.SocketAddress (net.IpAddress.parse "127.0.0.1") 5555
   chan := FakeChannel --inbound=[]  // every receive returns null immediately.
-  exchange := ServerExchange initial source storage chan log.default
+  exchange := ServerExchange initial (UdpPeer source) storage chan log.default
   exchange.run
   expect-equals false storage.ok
   expect-equals RRQ storage.op

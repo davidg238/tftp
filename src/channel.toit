@@ -53,6 +53,9 @@ class UdpPeer implements Peer:
 
   hash-code -> int: return socket-address.hash-code
 
+  /** Returns a human-readable address string, delegating to the underlying socket address. */
+  stringify -> string: return socket-address.stringify
+
 /** A $PacketChannel over a UDP socket the caller owns. */
 class UdpChannel implements PacketChannel:
   socket_/udp.Socket
