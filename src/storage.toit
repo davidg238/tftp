@@ -3,6 +3,8 @@
 import host.directory
 import host.file
 import io
+import .channel
+import .packets show RRQ WRQ
 
 /**
 Storage backend for the TFTP server.
@@ -25,6 +27,18 @@ STORAGE-ACCESS-DENIED ::= "STORAGE_ACCESS_DENIED"
 /** Sentinel: storage has no room for the requested write. Mapped to TFTP error 3. */
 STORAGE-NO-SPACE ::= "STORAGE_NO_SPACE"
 
+/** Per-request context handed to the $Storage backend. */
+class Request:
+  /** The transport peer that issued the request. */
+  peer/Peer
+  /**
+  The full, un-stripped resource name from the RRQ/WRQ, including any
+    "?id=<mac>&name=...&crc=..." query suffix the client appended.
+  */
+  raw-path/string
+
+  constructor --.peer --.raw-path:
+
 /**
 Abstract storage backend.
 
@@ -37,13 +51,13 @@ abstract class Storage:
   Implementations should be cheap; the server may call this several times
     during a single request.
   */
-  abstract exists name/string -> bool
+  abstract exists name/string --req/Request?=null -> bool
 
   /**
   Returns the size of $name in bytes, or null if it cannot be determined.
   Used to populate the RFC 2349 tsize option in OACK on RRQ.
   */
-  abstract size name/string -> int?
+  abstract size name/string --req/Request?=null -> int?
 
   /**
   Opens $name for reading and returns a $io.CloseableReader.
@@ -52,7 +66,7 @@ abstract class Storage:
     $STORAGE-ACCESS-DENIED when reads are forbidden by policy.
   The caller must close the returned reader when done.
   */
-  abstract reader-for name/string -> io.CloseableReader
+  abstract reader-for name/string --req/Request?=null -> io.CloseableReader
 
   /**
   Opens $name for writing and returns an $io.CloseableWriter.
@@ -74,7 +88,20 @@ abstract class Storage:
   The caller must close the returned writer when done; the contents become
     observable via $exists once the writer is closed.
   */
-  abstract writer-for name/string --tsize-hint/int?=null -> io.CloseableWriter
+  abstract writer-for name/string --req/Request?=null --tsize-hint/int?=null -> io.CloseableWriter
+
+  /**
+  Notifies the backend that a transfer for $resource finished.
+
+  Reports the opcode $op ($RRQ or $WRQ), the issuing $peer, the number of
+    $bytes moved, and whether the transfer completed cleanly ($ok true) or was
+    aborted ($ok false). The default does nothing; store-backed handlers
+    override it (e.g. to mark a command delivered). Fires exactly once.
+
+  # Inheritance
+  Override to react to completed transfers; the default is a no-op.
+  */
+  on-transfer-complete --op/int --resource/string --peer/Peer --bytes/int --ok/bool -> none:
 
   /** Whether the storage is willing to serve any read request. */
   reads-allowed -> bool: return true
@@ -105,17 +132,17 @@ class FilesystemStorage extends Storage:
     allow-overwrite_ = allow-overwrite
     read-only_ = read-only
 
-  exists name/string -> bool:
+  exists name/string --req/Request?=null -> bool:
     catch:
       return file.is-file (resolve_ name)
     return false
 
-  size name/string -> int?:
+  size name/string --req/Request?=null -> int?:
     catch:
       return file.size (resolve_ name)
     return null
 
-  reader-for name/string -> io.CloseableReader:
+  reader-for name/string --req/Request?=null -> io.CloseableReader:
     path := resolve_ name
     if not file.is-file path: throw STORAGE-FILE-NOT-FOUND
     return (file.Stream.for-read path).in
@@ -125,7 +152,7 @@ class FilesystemStorage extends Storage:
     early statfs/disk-free checks aren't yet implemented. Backends that
     do support pre-allocation should override this method.
   */
-  writer-for name/string --tsize-hint/int?=null -> io.CloseableWriter:
+  writer-for name/string --req/Request?=null --tsize-hint/int?=null -> io.CloseableWriter:
     if read-only_: throw STORAGE-ACCESS-DENIED
     path := resolve_ name
     if file.is-file path and not allow-overwrite_:
