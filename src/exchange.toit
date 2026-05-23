@@ -2,15 +2,14 @@
 
 import io
 import log
-import net
-import net.udp
 
+import .channel
 import .packets
 
 /**
 Abstract per-transfer state machine for the TFTP client and server.
 
-Owns the wire-level state shared by both sides: the UDP socket, the locked
+Owns the wire-level state shared by both sides: the channel, the locked
   peer transfer ID (TID), the block counter, the cached frame for
   retransmission on timeout, and the retry counter. Subclasses provide the
   direction-specific frame building ($Exchange.next-frame) and packet
@@ -29,7 +28,7 @@ DEFAULT-TIMEOUT-MS_ ::= 1_000
 MAX-TRIES_ ::= 12
 
 abstract class Exchange:
-  socket_/udp.Socket
+  channel_/PacketChannel
   logger_/log.Logger
   /**
   Locked peer transfer ID, captured from the first valid reply.
@@ -37,7 +36,7 @@ abstract class Exchange:
   Null until the first reply lands; once non-null, every received datagram
     must come from this address or it is rejected with TFTP error 5.
   */
-  peer-tid_/net.SocketAddress? := null
+  peer-tid_/Peer? := null
   /**
   Destination for outbound sends.
 
@@ -45,7 +44,7 @@ abstract class Exchange:
     $send_, then $receive_ updates it to $peer-tid_ as soon as the TID is
     locked.
   */
-  dest_/net.SocketAddress? := null
+  dest_/Peer? := null
   opcode_/int := -1
   block-num_/int := 0
   tries_/int := 0
@@ -65,7 +64,7 @@ abstract class Exchange:
   */
   peer-gone_/bool := false
 
-  constructor .socket_ .logger_:
+  constructor .channel_ .logger_:
 
   /**
   Returns the next outbound frame.
@@ -93,7 +92,7 @@ abstract class Exchange:
     server IP, rejecting datagrams from any other IP as part of RFC 1350
     §4 TID enforcement.
   */
-  is-acceptable-source_ source/net.SocketAddress -> bool:
+  is-acceptable-source_ source/Peer -> bool:
     return true
 
   /** Drives the exchange to completion. */
@@ -104,7 +103,7 @@ abstract class Exchange:
 
   /** Sends $payload to $dest_. */
   send_ payload/ByteArray -> none:
-    socket_.send (udp.Datagram payload dest_)
+    channel_.send payload --to=dest_
 
   /**
   Receives the next packet relevant to this transfer.
@@ -117,32 +116,24 @@ abstract class Exchange:
   receive_ -> Packet:
     deadline-us := Time.monotonic-us + DEFAULT-TIMEOUT-MS_ * 1000
     while true:
-      remaining-us := deadline-us - Time.monotonic-us
-      if remaining-us <= 0: return PacketTIMEOUT
-      msg/udp.Datagram? := null
-      err := catch:
-        with-timeout --us=remaining-us:
-          msg = socket_.receive
-      if err == DEADLINE-EXCEEDED-ERROR or msg == null:
-        return PacketTIMEOUT
-      if err != null:
-        throw err
+      dgram/Datagram? := channel_.receive --deadline-us=deadline-us
+      if dgram == null: return PacketTIMEOUT
       if peer-tid_ == null:
-        if not is-acceptable-source_ msg.address:
-          send-unknown-tid_ msg.address
+        if not is-acceptable-source_ dgram.from:
+          send-unknown-tid_ dgram.from
           continue
-        peer-tid_ = msg.address
-        dest_ = msg.address
-      else if msg.address != peer-tid_:
-        send-unknown-tid_ msg.address
+        peer-tid_ = dgram.from
+        dest_ = dgram.from
+      else if dgram.from != peer-tid_:
+        send-unknown-tid_ dgram.from
         continue
-      packet := Packet.deserialize (io.Reader msg.data)
+      packet := Packet.deserialize (io.Reader dgram.bytes)
       if packet == null: continue
       return packet
 
-  send-unknown-tid_ source/net.SocketAddress -> none:
+  send-unknown-tid_ source/Peer -> none:
     err := PacketERROR 5 "Unknown transfer ID"
-    socket_.send (udp.Datagram err.serialize source)
+    channel_.send err.serialize --to=source
 
   retry-or-abort_ -> none:
     tries_++

@@ -7,6 +7,7 @@ import monitor
 import net
 import net.udp
 
+import .channel
 import .exchange
 import .packets
 import .storage
@@ -140,7 +141,7 @@ class TFTPServer:
       try:
         ephemeral := network_.udp-open
         try:
-          exchange := ServerExchange packet msg.address storage_ ephemeral logger_
+          exchange := ServerExchange packet msg.address storage_ (UdpChannel ephemeral) logger_
           exchange.run
         finally:
           ephemeral.close
@@ -148,7 +149,7 @@ class TFTPServer:
         capacity_.release
 
 /**
-Per-transfer state machine running on a server-side ephemeral UDP socket.
+Per-transfer state machine running on a server-side ephemeral channel.
 
 Inherits the shared loop, retry, and TID-enforcement logic from $Exchange.
   Direction-specific frame building and packet handling live here.
@@ -156,7 +157,7 @@ Inherits the shared loop, retry, and TID-enforcement logic from $Exchange.
 class ServerExchange extends Exchange:
   storage_/Storage
   initial_/Packet                     // PacketRRQ or PacketWRQ
-  source_/net.SocketAddress
+  source_/net.SocketAddress  // UDP-only: the server listens on UDP.
   filename_/string
   mode_/string
 
@@ -168,10 +169,10 @@ class ServerExchange extends Exchange:
   /**
   Builds an exchange for the request in $initial_ received from $source_.
 
-  Caller (the dispatcher) opens $socket as the per-transfer ephemeral
-    socket. $storage_ is the shared backend.
+  Caller (the dispatcher) provides $channel as the per-transfer ephemeral
+    channel. $storage_ is the shared backend.
   */
-  constructor initial/Packet source/net.SocketAddress storage/Storage socket/udp.Socket logger/log.Logger:
+  constructor initial/Packet source/net.SocketAddress storage/Storage channel/PacketChannel logger/log.Logger:
     initial_ = initial
     source_ = source
     storage_ = storage
@@ -181,9 +182,9 @@ class ServerExchange extends Exchange:
     else:
       filename_ = (initial as PacketWRQ).filename
       mode_ = (initial as PacketWRQ).mode
-    super socket logger
-    peer-tid_ = source
-    dest_ = source
+    super channel logger
+    peer-tid_ = UdpPeer source
+    dest_ = UdpPeer source
 
   /** Drives the request to completion. Maps storage exceptions to TFTP errors. */
   run -> none:
@@ -302,7 +303,7 @@ class ServerExchange extends Exchange:
 
   /**
   Maps a thrown sentinel string from the $Storage backend (or other
-    failure) to a TFTP error sent on the ephemeral socket.
+    failure) to a TFTP error sent on the ephemeral channel.
   */
   handle-storage-error_ err -> none:
     if err == STORAGE-FILE-NOT-FOUND:
@@ -320,7 +321,7 @@ class ServerExchange extends Exchange:
   send-error_ code/int msg/string -> none:
     catch:
       err := PacketERROR code msg
-      socket_.send (udp.Datagram err.serialize peer-tid_)
+      channel_.send err.serialize --to=peer-tid_
 
   next-frame -> ByteArray:
     if tries_ > 0: return cached_
