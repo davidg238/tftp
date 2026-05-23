@@ -167,6 +167,8 @@ class ServerExchange extends Exchange:
   pending-oack_/PacketOACK? := null
   /** Total payload bytes moved this transfer; reported in on-transfer-complete. */
   bytes-moved_/int := 0
+  /** Set when a storage error was handled internally; forces on-transfer-complete ok=false. */
+  errored_/bool := false
 
   /**
   Builds an exchange for the request in $initial_ received from $source_.
@@ -203,6 +205,7 @@ class ServerExchange extends Exchange:
         else:
           run-rrq_ (initial_ as PacketRRQ)
         ok = true
+    if errored_: ok = false
     storage_.on-transfer-complete
         --op=op
         --resource=filename_
@@ -321,6 +324,7 @@ class ServerExchange extends Exchange:
     failure) to a TFTP error sent on the ephemeral channel.
   */
   handle-storage-error_ err -> none:
+    errored_ = true
     if err == STORAGE-FILE-NOT-FOUND:
       send-error_ 1 "File not found"
     else if err == STORAGE-ACCESS-DENIED:

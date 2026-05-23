@@ -7,7 +7,7 @@ import host.file
 import log
 import monitor
 import .fake_channel
-import tftp show FilesystemStorage PacketRRQ Peer RRQ Request ServerExchange Storage TFTPServer TFTPClient UdpPeer WRQ
+import tftp show Datagram FilesystemStorage PacketDATA PacketRRQ PacketWRQ Peer RRQ Request ServerExchange Storage TFTPServer TFTPClient UdpPeer WRQ
 
 // A minimal Storage that records the Request handed to exists. reader-for /
 // writer-for are never invoked by the storage-level tests (they throw to make
@@ -28,6 +28,7 @@ main:
   test-rrq-success
   test-wrq-success
   test-abort-ok-false
+  test-wrq-commit-failure-ok-false
   print "transfer_complete_test OK"
 
 test-request-fields:
@@ -131,3 +132,46 @@ test-abort-ok-false:
   exchange.run
   expect-equals false storage.ok
   expect-equals RRQ storage.op
+
+// A CloseableWriter that discards writes and throws when committed (closed),
+// simulating a storage backend whose final commit fails.
+class CommitFailingWriter extends io.CloseableWriter:
+  try-write_ data/io.Data from/int to/int -> int:
+    return to - from  // Discard, report all bytes consumed.
+
+  close_ -> none:
+    throw "commit failed"
+
+// A Storage whose writer-for hands back a writer that fails on close, and that
+// records the completion event so the test can assert ok=false.
+class CommitFailingStorage extends Storage:
+  op/int? := null
+  ok/bool? := null
+
+  exists name/string --req/Request?=null -> bool: return false
+  size name/string --req/Request?=null -> int?: return null
+  reader-for name/string --req/Request?=null -> io.CloseableReader: throw "unused"
+
+  writer-for name/string --req/Request?=null --tsize-hint/int?=null -> io.CloseableWriter:
+    return CommitFailingWriter
+
+  on-transfer-complete --op/int --resource/string --peer/Peer --bytes/int --ok/bool -> none:
+    this.op = op
+    this.ok = ok
+
+test-wrq-commit-failure-ok-false:
+  // Drive a WRQ ServerExchange directly: the server sends ACK 0, receives the
+  // single final DATA block (size < blksize -> drained), then tries to commit
+  // by closing the writer, which throws. handle-storage-error_ sends an ERROR
+  // and EXITs without throwing, so run-wrq_ returns normally. The completion
+  // event must still report ok=false.
+  storage := CommitFailingStorage
+  initial := PacketWRQ "w2.txt" "octet" --options={:}
+  source := UdpPeer (net.SocketAddress (net.IpAddress.parse "127.0.0.1") 5556)
+  // One final DATA block (block 1, payload < 512) from the same peer.
+  data := PacketDATA 1 #[1, 2, 3]
+  chan := FakeChannel --inbound=[Datagram data.serialize source]
+  exchange := ServerExchange initial source storage chan log.default
+  exchange.run
+  expect-equals false storage.ok
+  expect-equals WRQ storage.op
