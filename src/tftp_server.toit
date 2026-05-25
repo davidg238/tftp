@@ -344,7 +344,7 @@ class ServerExchange extends Exchange:
   send-error_ code/int msg/string -> none:
     catch:
       err := PacketERROR code msg
-      channel_.send err.serialize --to=peer-tid_
+      send-bounded_ err.serialize --to=peer-tid_
 
   next-frame -> ByteArray:
     if tries_ > 0: return cached_

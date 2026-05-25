@@ -1,3 +1,19 @@
+## 2.4.1 - 2026-05-24
+Fix the transfer-ID race and contain a wedged-transmit hang (#5).
+
+- `TFTPClient` now opens a fresh UDP socket (a new ephemeral local port) for
+  each `read*`/`write*` transfer instead of reusing one socket for the life of
+  the client. `open` keeps only the network and resolved server address. This
+  stops a late datagram (a stray ACK or retransmit) aimed at a prior transfer's
+  port from poisoning the next transfer as an "Unknown transfer ID" (RFC 1350
+  §4). Public API and on-the-wire behavior are unchanged.
+- Every engine send is now bounded by a deadline (`SEND-TIMEOUT-MS_`), so a
+  stalled transmit path (e.g. a wedged WiFi TX) unwinds the transfer for the
+  caller to retry instead of hanging forever; receives were already bounded.
+- `TFTPClient` emits debug-level boundary logs around the unbounded
+  network-setup steps (`net.open`, `dns-lookup`) and the per-transfer socket
+  open (with its local port), to localize a hang on-device.
+
 ## 2.4.0 - 2026-05-23
 Transport-neutral engine, request context, and transfer-complete event.
 

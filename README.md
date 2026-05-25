@@ -82,6 +82,30 @@ running on another host.
 
 ## TFTP Client
 
+```toit
+import tftp show TFTPClient
+
+main:
+  client := TFTPClient --host="192.168.0.10"
+  client.open
+  try:
+    bytes := client.read-bytes "firmware.bin"
+    client.write-bytes bytes --filename="copy.bin"
+  finally:
+    client.close
+```
+
+`open` brings up the network and resolves the host once; each `read*`/`write*`
+call then runs over its **own fresh UDP socket** (a new ephemeral local port)
+and closes it when the transfer ends. Isolating transfers this way stops a late
+or duplicate datagram from one transfer being mistaken for part of the next and
+rejected as an "Unknown transfer ID" (RFC 1350 §4) — which matters when a single
+client performs many sequential transfers, e.g. a device polling on each wake.
+
+Every datagram send is bounded by a deadline and every receive retries up to a
+fixed limit, so a stalled transfer fails out for the caller to retry rather than
+hanging indefinitely.
+
 ### Running the client tests
 A test server is required, assumed to be on the development machine, at `localhost`.  
 
