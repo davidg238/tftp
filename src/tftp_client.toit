@@ -108,16 +108,28 @@ class TFTPClient:
     logger_ = logger
 
   /**
-  Opens the network and UDP socket, resolving $host via DNS if it is a name
-    rather than an IP literal. Idempotent.
+  Opens the network and resolves $host via DNS if it is a name rather than an
+    IP literal. Idempotent.
+
+  The per-transfer UDP socket is opened and closed by each $read-bytes / $read
+    / $write-stream call, so every transfer uses a fresh ephemeral local port.
+    This stops a stale datagram (a late ACK or retransmit) aimed at a prior
+    transfer's port from poisoning the next transfer as an "Unknown transfer
+    ID" (RFC 1350 §4).
   */
   open -> none:
-    if socket_ != null: return
+    if network_ != null: return
+    // Boundary logs around the unbounded network-setup steps: unlike sends and
+    // receives (both deadline-bounded in the engine), net.open and dns-lookup
+    // can stall on a wedged WiFi/net layer with no self-recovery, so on-device
+    // these debug lines localize where a hang occurs (davidg238/tftp#5 prob. B).
+    logger_.debug "client open: net.open"
     network_ = net.open
+    logger_.debug "client open: dns-lookup" --tags={"host": host}
     // dns-lookup short-circuits when host is already a numeric address.
     host-ip_ = dns-lookup host --network=network_
-    socket_ = network_.udp-open
     server-address_ = net.SocketAddress host-ip_ port
+    logger_.debug "client open: ready" --tags={"server": server-address_}
 
   /** Closes the UDP socket and the network. Idempotent. */
   close -> none:
@@ -166,6 +178,7 @@ class TFTPClient:
     pending-tsize_ = tsize
     byte-count_ = 0
     last-tsize_ = null
+    open-transfer-socket_
     try:
       exchange := ClientExchange this
       exchange.start-with-wrq
@@ -187,6 +200,7 @@ class TFTPClient:
     streaming-reads_ = false
     byte-count_ = 0
     last-tsize_ = null
+    open-transfer-socket_
     try:
       exchange := ClientExchange this
       exchange.start-with-rrq
@@ -208,6 +222,7 @@ class TFTPClient:
     streaming-reads_ = true
     byte-count_ = 0
     last-tsize_ = null
+    open-transfer-socket_
     try:
       exchange := ClientExchange this
       exchange.start-with-rrq
@@ -216,7 +231,18 @@ class TFTPClient:
     return byte-count_
 
   ensure-open_ -> none:
-    if socket_ == null: throw "TFTP: client not open"
+    if network_ == null: throw "TFTP: client not open"
+
+  /**
+  Opens the fresh per-transfer UDP socket on its own ephemeral local port.
+
+  Logging the bound port localizes a stall to the transfer (vs network setup)
+    on-device and confirms each transfer uses a distinct port (the fix for the
+    RFC 1350 §4 TID race, davidg238/tftp#5).
+  */
+  open-transfer-socket_ -> none:
+    socket_ = network_.udp-open
+    logger_.debug "transfer: socket open" --tags={"local-port": socket_.local-address.port}
 
   validate-filename_ name/string -> none:
     if name.size == 0: throw "TFTP: filename is empty"
@@ -264,6 +290,9 @@ class TFTPClient:
     return options.is-empty ? null : options
 
   reset-state_ -> none:
+    if socket_ != null:
+      socket_.close
+      socket_ = null
     reader_ = null
     writer_ = null
     buffer_ = null

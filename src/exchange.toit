@@ -27,6 +27,17 @@ DEFAULT-TIMEOUT-MS_ ::= 1_000
 /** Maximum retransmissions before giving up on a packet. */
 MAX-TRIES_ ::= 12
 
+/**
+Maximum time to spend on a single channel send, in milliseconds.
+
+A datagram send is normally instant, but a stalled transmit path (e.g. a
+  wedged WiFi TX) could otherwise block a transfer forever, since there is no
+  reply to time out against. Bounding every send lets a stalled transfer
+  unwind (the send throws $DEADLINE-EXCEEDED-ERROR) so the caller can retry,
+  rather than hang. Generous enough not to trip on a merely slow link.
+*/
+SEND-TIMEOUT-MS_ ::= 5_000
+
 abstract class Exchange:
   channel_/PacketChannel
   logger_/log.Logger
@@ -103,7 +114,17 @@ abstract class Exchange:
 
   /** Sends $payload to $dest_. */
   send_ payload/ByteArray -> none:
-    channel_.send payload --to=dest_
+    send-bounded_ payload --to=dest_
+
+  /**
+  Sends $payload to $to, bounded by $SEND-TIMEOUT-MS_.
+
+  Every outbound datagram goes through here so a stalled transmit path cannot
+    wedge the transfer; on timeout the send throws $DEADLINE-EXCEEDED-ERROR.
+  */
+  send-bounded_ payload/ByteArray --to/Peer -> none:
+    with-timeout --ms=SEND-TIMEOUT-MS_:
+      channel_.send payload --to=to
 
   /**
   Receives the next packet relevant to this transfer.
@@ -133,7 +154,7 @@ abstract class Exchange:
 
   send-unknown-tid_ source/Peer -> none:
     err := PacketERROR 5 "Unknown transfer ID"
-    channel_.send err.serialize --to=source
+    send-bounded_ err.serialize --to=source
 
   retry-or-abort_ -> none:
     tries_++
