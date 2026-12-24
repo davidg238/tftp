@@ -405,7 +405,7 @@ class ServerExchange extends Exchange:
 
   handle-rrq-ack_ ack/PacketACK -> none:
     if ack.block-num != block-num_:
-      schedule-retransmit_
+      handle-wrong-ack_ ack
       return
     if drained_:
       opcode_ = EXIT

@@ -62,6 +62,10 @@ abstract class Exchange:
   drained_/bool := false
   blksize_/int := DEFAULT-BLKSIZE
   cached_/ByteArray := #[]
+  /** Whether $drive_ should wait for the next packet without sending a frame. */
+  skip-send_/bool := false
+  /** When the wait for an answer to the last frame ends, in $Time.monotonic-us. */
+  deadline-us_/int := 0
   /** Options that were sent in the most recent RRQ/WRQ (client) or echoed in OACK (server). */
   requested-options_/Map? := null
   /**
@@ -109,7 +113,11 @@ abstract class Exchange:
   /** Drives the exchange to completion. */
   drive_ -> none:
     while opcode_ != EXIT:
-      send_ next-frame
+      if skip-send_:
+        skip-send_ = false
+      else:
+        send_ next-frame
+        deadline-us_ = Time.monotonic-us + DEFAULT-TIMEOUT-MS_ * 1000
       handle receive_
 
   /** Sends $payload to $dest_. */
@@ -132,12 +140,11 @@ abstract class Exchange:
   Datagrams from end-points other than the locked $peer-tid_ are answered
     with TFTP error 5 ("Unknown transfer ID") and skipped, as required by
     RFC 1350 §4. Returns $PacketTIMEOUT if no relevant datagram arrives
-    within $DEFAULT-TIMEOUT-MS_.
+    within $DEFAULT-TIMEOUT-MS_ after the last frame was sent.
   */
   receive_ -> Packet:
-    deadline-us := Time.monotonic-us + DEFAULT-TIMEOUT-MS_ * 1000
     while true:
-      dgram/Datagram? := channel_.receive --deadline-us=deadline-us
+      dgram/Datagram? := channel_.receive --deadline-us=deadline-us_
       if dgram == null: return PacketTIMEOUT
       if peer-tid_ == null:
         if not is-acceptable-source_ dgram.from:
@@ -169,6 +176,21 @@ abstract class Exchange:
   */
   schedule-retransmit_ -> none:
     if tries_ == 0: tries_ = 1
+
+  /**
+  Handles an ACK for a block that isn't the current one.
+
+  The sender must not answer a duplicate ACK of an earlier block with DATA.
+    Otherwise every following block is sent twice (the "Sorcerer's Apprentice
+    Syndrome", RFC 1123 §4.2.3.1). If the current block was lost, then the
+    timeout triggers the retransmission. The ignored ACK doesn't extend the
+    timeout, since a receiver may repeat its ACK more often than that.
+  */
+  handle-wrong-ack_ ack/PacketACK -> none:
+    if ack.block-num < block-num_:
+      skip-send_ = true
+    else:
+      schedule-retransmit_
 
   exit-error_ err/PacketERROR -> none:
     opcode_ = EXIT
